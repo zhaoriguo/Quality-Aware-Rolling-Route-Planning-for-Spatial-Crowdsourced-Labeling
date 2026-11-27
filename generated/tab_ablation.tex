@@ -1,0 +1,17 @@
+\begin{tabular}{lrlrl}
+\toprule
+ & \multicolumn{2}{c}{Test (324 env.)} & \multicolumn{2}{c}{Development (72 env.)}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+QRP minus variant & $\Delta$ & 95\% CI & $\Delta$ & 95\% CI\\
+\midrule
+quality-blind planning & +3.53 & [+2.86, +4.17] & +7.98 & [+5.86, +9.99]\\
+no route planning (next stop only) & +1.32 & [+0.84, +1.83] & +2.25 & [+0.92, +3.70]\\
+no re-planning (plan once) & +0.54 & [+0.17, +0.90] & +1.56 & [+0.72, +2.40]\\
+\midrule
+information-gain utility & +0.31 & [-0.19, +0.88] & +1.95 & [+0.92, +3.07]\\
+\midrule
+plug-in MLE quality & +1.33 & [+0.64, +2.02] & +1.55 & [+0.29, +2.84]\\
+optimistic (UCB) quality & +0.62 & [-0.21, +1.42] & +0.83 & [-0.16, +1.78]\\
+fixed prior strength $c=8$ & +0.12 & [-0.31, +0.57] & +0.25 & [-0.35, +0.85]\\
+\bottomrule
+\end{tabular}
