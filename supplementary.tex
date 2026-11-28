@@ -52,20 +52,25 @@ Let $p_S(y)=P(y\mid A_S)$. For $S\subseteq T$, $p_S=\E[p_T\mid A_S]$. Since $\ma
 With $\pi=(0.8,0.2)$ and accuracy $0.7$, one answer ``2'' gives posterior $0.2\cdot0.7/(0.2\cdot0.7+0.8\cdot0.3)=0.368<0.5$, so the decision is ``1'' after any single answer and $g(\{w\})=0$. For two labels, $\sum_a\max_y\pi(y)\Th(a_1|y)\Th(a_2|y)=0.392+2\cdot0.168+0.098=0.826$, so $g(\{w_1,w_2\})=0.026>0=g(\{w_2\})-g(\emptyset)$.
 \end{proof}
 
-\begin{proof}[Dispatch-only policies can be arbitrarily bad]
-Place $n$ binary tasks with uniform prior and unit value at one point, with deadlines at least $n\tau$; one worker with accuracy 1 and $n-1$ workers with accuracy $\tfrac12+\varepsilon$ start there, all eligible, capacity $\ge n$, $m=1$, every visit costs 1 and $B=n$. At time 0 all workers are idle and every worker--task pair has positive gain, so a dispatch-only policy assigns all $n$ workers to distinct tasks, which uses the whole budget. Its value is $\tfrac12+(n-1)\varepsilon$. The route plan in which the perfect worker labels all tasks in sequence has value $n/2$. The ratio is $1/n+2\varepsilon(n-1)/n<1/n+2\varepsilon$. In the route insertion algorithm, the perfect worker's next leg always has ratio $\tfrac12$ against $\varepsilon$ for any weak worker, so \QRP{} builds this optimal plan.
+\begin{proof}[Theorem 1 (cost of non-idling dispatch)]
+Use the instance in the main paper, with capacity at least $n$, positive service time $\tau$, unit visits, and common deadline $H>n\tau$. Let $F_D$ denote the delay CDF. The non-idling policy has at most $U=1/2+(n-1)\varepsilon$ expected gain even when every report arrives. The perfect worker can serve all tasks by time $n\tau$ and earns at least $(n/2)F_D(H-n\tau)$ expected gain. Since $2U/n=1/n+2\varepsilon(n-1)/n<1/n+2\varepsilon$ and $F_D(t)\to1$, a finite $H$ makes $U/[(n/2)F_D(H-n\tau)]\le1/n+2\varepsilon$. The best feasible route does at least as well. Taking, for example, $\varepsilon=1/n^2$ makes the ratio vanish.
 \end{proof}
 
-\begin{proof}[Posterior-predictive sufficiency]
+\begin{proof}[Theorem 2 (posterior-predictive sufficiency)]
 $P(y,a\mid\mathcal D)=\pi(y)\,\E[\prod_{w\in S}\Th_w(a_w\mid y)\mid\mathcal D]=\pi(y)\prod_{w\in S}\bar\Th_w(a_w\mid y)$ by posterior independence and because each worker appears once. The Bayes decision given $(\mathcal D,a)$ maximises $P(y,a\mid\mathcal D)$ over $y$, so its expected accuracy is $\sum_a\max_yP(y,a\mid\mathcal D)$, which is the expected gain evaluated at $\bar\Th$ plus $\max_y\pi(y)$.
 \end{proof}
 
 \begin{proof}[Estimation error enters linearly]
-Let $f(a,y)=\pi(y)\prod_w\Th_w(a_w|y)$ and $f'$ likewise. Then $|\sum_a\max_yf-\sum_a\max_yf'|\le\sum_a\max_y|f-f'|\le\sum_{a,y}|f-f'|$. For fixed $y$, the $\ell_1$ distance between two product distributions is at most the sum of the $\ell_1$ distances of their factors, which gives the first claim. For the second, write $\Delta(S)=\sum_jv_j\sum_{w\in S_j}\delta_w$ and $S^\star=\arg\max F$. Then $F(\hat S)\ge F'(\hat S)-\Delta(\hat S)\ge\alpha F'(S^\star)-\Delta(\hat S)\ge\alpha F(S^\star)-\alpha\Delta(S^\star)-\Delta(\hat S)$.
+For a fixed decision rule, its probability of being correct is the probability of an event in the joint space of truth and answers. The difference between its accuracies under two models is bounded by their total variation distance. Taking the maximum over decision rules preserves this bound. Both models have class prior $\pi$, so their joint total variation is the $\pi$-weighted average of the conditional product-law distances. Telescoping the product one factor at a time bounds each by the sum of its workers' total variation distances, yielding the factor $1/2$ in $\delta_w$. The prior-only term cancels. For the planning claim, let $D(S)=\sum_j v_j\sum_{w\in S_j}\delta_w$ and let $S^\star$ maximise $F$. Then
+\[
+F(\hat S)\ge F'(\hat S)-D(\hat S)
+\ge\alpha F(S^\star)-\alpha D(S^\star)-D(\hat S).
+\]
+
 \end{proof}
 
-\begin{proof}[Validity of the configuration-LP upper bound]
-Take a feasible plan with label sets $S_j$ and route lengths $L_w$. Set $x_{j,S_j}=1$ and $t_w=L_w$. Each task uses one set. A worker's visits are at most $C$. Its route is at least as long as the direct distance to any task it visits and at least the sum over its visits of the shortest possible incoming leg. It ends before the latest deadline, so $\tau\cdot\text{visits}+L_w/s\le T$. The budget equals the number of visits plus $\rho\sum_wL_w$. Two tasks that cannot both be served in either order are not on one route, and every visited pair is directly reachable in time. Hence the point is feasible, its objective is $\sum_jv_jg_j(S_j)$, and this is at least the value of the plan with timeliness taken into account.
+\begin{proof}[Theorem 3 (open-loop upper bound)]
+Take a feasible plan with label sets $S_j$ and route lengths $L_w$. For every nonempty $S_j$, set $x_{j,S_j}=1$; set all other configuration variables to zero and $t_w=L_w$. Each task uses at most one set. A worker's visits are at most $C$. Its route is at least as long as the direct distance to any task it visits and at least the sum over its visits of the shortest possible incoming leg. It ends before the latest deadline, so $\tau\cdot\text{visits}+L_w/s\le T$. The budget equals the number of visits plus $\rho\sum_wL_w$. Two tasks that cannot both be served in either order are not on one route, and every visited pair is directly reachable in time. Hence the point is feasible, its objective is $\sum_jv_jg_j(S_j)$, and this is at least the value of the plan with timeliness taken into account.
 \end{proof}
 
 \clearpage
@@ -119,4 +124,11 @@ All baselines obey the simulator's constraints: shared budget, travel and servic
 \item \textbf{POMCGS / VOPP}: original solvers called through their code on a two-decision belief MDP whose candidate menu contains the six highest one-step acquisition densities and the six best quality-per-cost pairs, plus waiting when feedback is pending; 2048 simulations per decision. The adapter and settings were fixed before this work.
 \end{itemize}
 
+\clearpage
+\section{Routes on a development instance}
+Figure~\ref{fig:routes} shows the paired routes behind the motivating mechanism in a development run. The instance was selected for its large gap; aggregate and held-out results are reported in the main paper.
+\begin{figure}[H]
+\centering\includegraphics[width=\textwidth]{fig_routes.pdf}
+\caption{Illustrative routes on one development instance (\RouteDataset{}, standard scenario), chosen as the instance with the largest difference between the two policies, so it is an illustration rather than evidence. Triangles: worker start positions; line darkness: the worker's estimated accuracy (darker is better); circles: tasks, size proportional to value, red if the final decision is wrong. Left: \QRP{} sends \RouteQRPWorkers{} workers along complete routes (mean estimated accuracy per label \RouteQRPMeanAcc{}), weighted accuracy \RouteQRPAcc\%. Right: the dispatch-only version of \QRP{} sends every idle worker to its best next task, using \RouteDispWorkers{} workers (mean \RouteDispMeanAcc{}), \RouteDispAcc\%.}\label{fig:routes}
+\end{figure}
 \end{document}

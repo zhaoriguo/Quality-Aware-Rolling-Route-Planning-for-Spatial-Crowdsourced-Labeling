@@ -44,7 +44,8 @@
 \maketitle
 
 \begin{abstract}
-Many spatial crowdsourcing tasks ask moving workers to travel to a location and return a categorical label, such as whether a shop is open or which category a road sign belongs to. Labels are noisy, workers differ in reliability, travel consumes a shared budget, and reports arrive late. Existing task-assignment methods either plan routes but ignore label quality, or are quality-aware but dispatch one task at a time to whichever worker is idle. We show that the second family can be arbitrarily worse than route planning: a reliable worker is a scarce resource, and committing idle unreliable workers first wastes the budget. We formulate the problem as maximising the value-weighted expected accuracy of the Bayes decision under a shared budget, worker routes and deadlines, and propose \QRP{}, a parameter-free planner that builds full-horizon worker routes by greedy value-per-cost insertion, executes only the legs that start now, and re-plans whenever a report or a worker returns. We prove that the objective is monotone but not submodular, that the planner needs exactly the posterior-mean worker confusion matrices (so worker-quality estimation reduces to choosing a prior, which \QRP{} fits by maximum marginal likelihood), and that estimation error enters planning loss linearly. A configuration-LP relaxation gives instance-wise optimality certificates: \QRP{} attains \CertAll\% of the upper bound on average. On \NumEnv{} test environments built from 17 real crowdsourced label sets with a simulated spatial layer, \QRP{} improves value-weighted accuracy by \DeltaPOMCGS{} and \DeltaVOPP{} percentage points over the POMDP planners POMCGS and VOPP and by \DeltaTOPTW{} to \DeltaRDBSC{} points over five spatial-crowdsourcing and orienteering methods, while running in \QRPsec{} seconds per environment and spending less of the budget than most baselines. The advantage holds across worker capacity, labels per task, feedback delay and pool size, and disappears only when tasks far outnumber the available worker visits.
+In spatial crowdsourced labeling, an assignment buys both a trip and a noisy observation. A nearby worker may be available now, yet a later visit by a more reliable worker can have greater value before the deadline. We propose quality-aware rolling route planning (\QRP{}), which values each candidate report by its expected improvement in the final classification decision, reserves multi-stop routes under a shared budget, and commits only the departures due at the current event. We show that dispatching all idle workers can yield a vanishing fraction of the attainable accuracy gain. For any fixed set of distinct workers with independent posterior confusion matrices, their posterior means suffice to compute the Bayes value of their answers. A configuration linear program provides an instance-wise upper bound for the initial open-loop plan. On \NumEnv{} environments with real crowd answers and simulated travel, \QRP{} gains 2.00 and 2.49 percentage points in value-weighted accuracy over two POMDP planners and 3.87--9.40 points over five spatial assignment and routing baselines. Quality-blind routing costs 3.53 points, and limiting each worker to one planned stop costs 1.32 points. The gains narrow when the available labels carry little information or worker visits are scarce relative to tasks.
+
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -53,58 +54,40 @@ Spatial crowdsourcing, task assignment, route planning, label quality, Bayesian 
 
 % =====================================================================
 \section{Introduction}
+A platform updating a map may ask a worker to visit a facility and report whether it is open. The visit is observable; the correctness of the report is usually known only during evaluation. Assigning more sites can therefore increase coverage without improving the map. For a platform with a travel budget and reporting deadlines, the relevant question is how many \emph{correct decisions} a sequence of visits can buy~\cite{tong2020survey,kazemi2012geocrowd}.
 
-Spatial crowdsourcing platforms collect information that can only be obtained on site~\cite{tong2020survey}: whether a point of interest still exists, the category of a traffic sign, the condition of a public facility, or whether a reported problem has been fixed. Each such task asks one or more workers to travel to a location and return a categorical label. The platform pays for every visit, including the travel it requires, and must decide which workers go where, in which order and how many times each task is labelled.
+Consider three equally valuable sites and a budget for three visits (Fig.~\ref{fig:motivation}). One worker identifies the correct label with probability $0.95$; two others each succeed with probability $0.55$. Dispatching everyone immediately yields $2.05$ correct labels in expectation. If deadlines allow the first worker to visit all three sites, the same three payments buy $2.85$ correct labels. No worker improves between assignments. The difference comes entirely from preserving the reliable worker's second and third stops. With tighter deadlines that opportunity can disappear, which makes reliability and route timing inseparable.
 
-Three properties make this planning problem hard.
-\begin{enumerate}
-\item \emph{Workers differ in reliability.} Labels are noisy and the noise varies widely across workers, so \emph{who} labels a task matters as much as \emph{whether} it is labelled. A single answer from a reliable worker can settle a task that three answers from unreliable workers would leave in doubt.
-\item \emph{Resources are coupled through routes.} Travel and payment draw on a shared budget, and each worker can visit only a few locations before the deadlines. Sending a reliable worker to one task makes it unavailable, or later, for every other task, so assignments interact through routes and through the budget.
-\item \emph{Feedback is delayed.} Reports arrive after a delay. A second label for a task is worth requesting only if the first one leaves the decision uncertain, and this is known only once the first report has arrived; a plan that wants to exploit answers must leave time for them.
-\end{enumerate}
-
-Common practice handles these properties one at a time. Redundancy schemes request a fixed number of labels per task and aggregate them afterwards; assignment methods minimise travel or maximise the number of completed tasks; quality-aware methods rank worker--task pairs by a reliability score and dispatch the best pair for each idle worker. Fig.~\ref{fig:routes} shows on one instance why the last approach can fail. A planner that only looks at each idle worker's next stop spreads the work over many workers, including weak ones, because every idle worker has \emph{some} best next task. A route plan instead keeps the few reliable workers busy along complete routes and uses the budget where an answer can change a decision.
-
-\begin{figure*}[t]
-\centering\includegraphics[width=\textwidth]{fig_routes.pdf}
-\caption{Illustrative routes on one development instance (\RouteDataset{}, standard scenario), chosen as the instance with the largest difference between the two policies, so it is an illustration rather than evidence. Triangles: worker start positions; line darkness: the worker's estimated accuracy (darker is better); circles: tasks, size proportional to value, red if the final decision is wrong. Left: \QRP{} sends \RouteQRPWorkers{} workers along complete routes (mean estimated accuracy per label \RouteQRPMeanAcc{}), weighted accuracy \RouteQRPAcc\%. Right: the dispatch-only version of \QRP{} sends every idle worker to its best next task, using \RouteDispWorkers{} workers (mean \RouteDispMeanAcc{}), \RouteDispAcc\%.}\label{fig:routes}
+\begin{figure*}[!t]
+\centering\includegraphics[width=.95\textwidth]{fig_motivation.pdf}
+\caption{Three payments, two ways to spend them. Sites A--C have uniform binary priors and need one label each. Teal denotes a worker with symmetric accuracy $0.95$ and amber denotes workers with accuracy $0.55$. Gray workers remain idle. Both schedules are feasible, all reports arrive on time, and travel carries no surcharge in this illustrative example. The totals are model expectations.}\label{fig:motivation}
 \end{figure*}
 
-The spatial-crowdsourcing literature has mostly optimised the number of assigned tasks or travel cost~\cite{kazemi2012geocrowd,xie2024tca,cheng2018eval}. Methods that consider quality either maximise worker reliability per round~\cite{cheng2015rdbsc}, assign task sequences to workers as they arrive using a per-task quality model~\cite{miao2020qaota}, or learn worker quality online and combine it with distance~\cite{fan2026pcqsp,wang2026imns,zhang2026stanim}. Generic POMDP planners~\cite{pomcgs2025,vopp2025} can represent label uncertainty, but must be restricted to short horizons and small action menus to run at all. None of these combines a worker-specific value of the label, a shared budget and multi-stop routes.
+Two decisions complicate this example in practice. The value of sending a worker changes after other reports arrive: a second answer can overturn a close decision but leave a confident one unchanged. Meanwhile a worker can start a new trip before an earlier report reaches the platform. Task assignment methods can plan multi-stop routes or account for worker reliability~\cite{xie2024tca,miao2020qaota,fan2026pcqsp}. Label aggregation methods quantify uncertainty from answers already collected~\cite{dawid1979,kim2012bcc}. Our setting requires a planner to compare the \emph{incremental decision value} of a future report with the opportunity cost of occupying a worker's route.
 
-\textbf{Approach.} We value a candidate label by how much it is expected to raise the accuracy of the platform's final Bayes decision, given the worker's confusion matrix, the task's current posterior and the labels already requested for the task. We then plan complete routes for all workers with this value: a greedy procedure repeatedly appends to some worker's route the feasible visit with the largest value per unit cost, accounting for the time at which the visit can start and the probability that its report arrives before the deadline. Only the visits that start now are executed; when a worker becomes free or a report arrives the plan is rebuilt from the new state. The resulting planner, \QRP{}, has no tuning parameter.
+\textbf{Approach.} At each event, \QRP{} estimates the gain from a candidate answer under the current task posterior and the answers still in transit. It discounts that gain by the probability of timely delivery and ranks feasible visits by gain per unit cost. The planner builds routes jointly, dispatches the legs that start now, and revises later stops when a worker becomes free or a report arrives. A budget unit can thus be reserved for a reliable worker without committing the platform to a second visit after the first answer has settled the task.
 
-We make four contributions.
+\textbf{Contributions.}
+\begin{itemize}
+\item \emph{When reservation matters.} We prove a worst-case separation between immediate, non-idling dispatch and multi-stop planning in accuracy gain over the prior. We also exhibit complementary labels, which prevent a general submodular greedy guarantee (Section~\ref{sec:theory}).
+\item \emph{What a route should value.} We establish when posterior-mean worker matrices give the exact predictive value of a fixed label set and bound sensitivity to errors in those matrices. This leads to an empirical-Bayes visit score and an event-driven planner with no hand-tuned trade-off weight (Section~\ref{sec:method}).
+\item \emph{How the planning gain can be checked.} We bound the initial open-loop objective with a configuration LP (Section~\ref{sec:cert}). We then compare realized accuracy against seven published methods and use paired task outcomes to identify the decisions gained and lost when worker quality, route reservation, or replanning is removed (Section~\ref{sec:exp}).
+\end{itemize}
 
-\begin{enumerate}
-\item \textbf{Problem and structure.} We formulate spatial label acquisition as maximising the value-weighted expected accuracy of the Bayes decision under a shared budget, worker routes, deadlines and delayed reports (Section~\ref{sec:problem}). The objective is monotone but not submodular (Propositions~\ref{prop:mono}--\ref{prop:nonsub}). Any policy that only dispatches idle workers to their next task can be a factor $n$ worse than a route plan (Proposition~\ref{prop:dispatch}).
-\item \textbf{Quality estimation matched to the objective.} When worker confusion matrices are uncertain, the Bayes-optimal expected accuracy equals the plug-in value at the posterior-mean matrices (Proposition~\ref{prop:ppd}). Estimation therefore reduces to choosing a prior, which we fit by maximum marginal likelihood, leaving the method without hand-set parameters. Estimation error enters the planning loss linearly (Proposition~\ref{prop:lip}). Plug-in maximum-likelihood estimates, common in assignment work, are significantly worse and suffer a winner's curse; optimistic estimates are significantly worse when worker histories are short.
-\item \textbf{Method.} \QRP{} builds full-horizon worker routes by greedy value-per-cost insertion, executes only the legs that depart now and re-plans at every event (Section~\ref{sec:method}). It takes \QRPsec{} seconds per environment of 40 tasks.
-\item \textbf{Certificates and evaluation.} A configuration-LP relaxation yields instance-wise upper bounds; \QRP{} attains \CertAll\% of them (Section~\ref{sec:cert}). On \NumEnv{} test environments from 17 real label sets, \QRP{} outperforms two POMDP planners and five spatial-crowdsourcing and orienteering methods, with every conclusion reproduced on a block of tasks never used for any design decision (Section~\ref{sec:exp}). Sensitivity and scaling experiments delimit where the advantage holds.
-\end{enumerate}
-
-An ablation isolates the source of the gain: removing route planning costs \AblNoRoute{} points and planning without worker quality costs \AblBlind{} points. Replacing \QRP{}'s optimiser by iterated local search with the same label values loses only \DeltaILSgain{} points. The contribution is therefore the coupling of a decision-theoretic label value with route planning, not a particular search procedure.
-
-The rest of the paper is organised as follows. Section~\ref{sec:related} reviews related work. Section~\ref{sec:problem} defines the problem and Section~\ref{sec:theory} derives its structural properties. Section~\ref{sec:method} presents \QRP{} and Section~\ref{sec:cert} the optimality certificates. Section~\ref{sec:exp} reports the experiments and Section~\ref{sec:discussion} discusses limitations. Proofs, baseline details and supplementary tables are in the supplementary material.
-
-% =====================================================================
 \section{Related Work}\label{sec:related}
 
-\subsection{Task assignment in spatial crowdsourcing}
+\subsection{Spatial assignment and routing}
+GeoCrowd maximises the number of assignments in each time instance~\cite{kazemi2012geocrowd}. Task dependencies~\cite{ni2020dependency}, detours along existing trajectories~\cite{costa2018inroute,xie2024tca}, predicted demand~\cite{wu2024prediction} and adaptive batching~\cite{wu2025hitl} change which assignments are feasible or attractive. Surveys and experimental comparisons document the resulting travel--coverage trade-offs~\cite{tong2020survey,cheng2018eval}. A completed visit in our setting is an observation whose contribution depends on the reports the platform already holds.
 
-GeoCrowd~\cite{kazemi2012geocrowd} formulated task assignment per time instance as a maximum-matching problem solved by network flow, maximising the number of assigned tasks under worker regions and capacities. Later work added structure to tasks and workers: dependencies between tasks that constrain which assignments are valid~\cite{ni2020dependency}; preferred trajectories along which a worker accepts detours, either to choose tasks for a single worker under a travel budget~\cite{costa2018inroute} or to assign coalitions of nearby tasks to workers with bounded detour~\cite{xie2024tca}; predicted future task distributions that inform current assignments~\cite{wu2024prediction}; and learned batching of a task stream with human oversight~\cite{wu2025hitl}. An experimental evaluation compares many of these algorithms~\cite{cheng2018eval}, and a survey covers the area~\cite{tong2020survey}. These methods measure success by assignment counts, travel or platform revenue and treat a completed task as a success regardless of who completed it, which is the wrong objective when the deliverable is a correct label.
+\subsection{Worker selection and repeated labeling}
+RDB-SC combines reliability and spatiotemporal diversity~\cite{cheng2015rdbsc}; QAOTA plans a task sequence for an arriving worker using expected majority-vote improvement~\cite{miao2020qaota}. PCQ-SP combines movement cost, sampled quality and privacy in service routes~\cite{fan2026pcqsp}. Other approaches learn quality under changing conditions~\cite{liu2024cmab,wang2026imns} or score worker suitability for spatial tasks~\cite{zhang2026stanim}. Outside the spatial setting, bounded bandits allocate a budget among experts of unknown skill~\cite{tran2014bounded}, and cross-domain training changes the future skills of selected workers~\cite{sun2024training}. Online aggregation decides when another annotation justifies its cost~\cite{meir2024online}, while multi-workerset assignment trades quality against time and expense~\cite{xiao2026multiworkerset}. We study workers whose estimated skills are available at dispatch. Requesting one more answer consumes both payment and a position on a particular worker's route.
 
-\subsection{Quality-aware assignment}
-
-RDB-SC~\cite{cheng2015rdbsc} assigns each worker one task so as to maximise the minimum reliability of the tasks and their spatial-temporal diversity. QAOTA~\cite{miao2020qaota} assigns a sequence of tasks to each arriving worker by branch and bound, valuing each task by the increase of its majority-vote accuracy computed from a per-task correctness probability. Multi-workerset assignment~\cite{xiao2026multiworkerset} optimises result quality under time and expense constraints in non-spatial crowdsourcing. A recent line learns worker quality online with bandits: a combinatorial bandit drives dynamic truth discovery in mobile crowdsensing~\cite{liu2024cmab}; PCQ-SP plans multi-task service routes that trade movement cost against sampled worker quality while protecting location privacy~\cite{fan2026pcqsp}; IMNS selects workers whose quality is non-stationary~\cite{wang2026imns}; and STA-NIM scores worker--task suitability from reliability and distance~\cite{zhang2026stanim}. These methods score worker--task pairs individually. \QRP{} differs in two ways: the value of a label depends on the other labels requested for the same task and on whether it can change the final decision, and routes for all workers are planned jointly under one budget. We assume a history of gold-labelled tasks for estimating worker quality, which is complementary to learning quality online.
-
-\subsection{Truth inference}
-
-Dawid--Skene~\cite{dawid1979} estimates worker confusion matrices and true labels jointly by EM. Bayesian classifier combination~\cite{kim2012bcc} places Dirichlet priors on confusion matrices, community models~\cite{venanzi2014cbcc} share them across groups of similar workers, and nonparametric mixtures~\cite{moreno2015bnp} let the number of worker types grow with the data. These works aggregate labels that have already been collected. We use the simplest of these models, independent per-worker Dirichlet posteriors, and show which estimate an acquisition planner needs (the posterior mean) and how to choose its prior by maximum marginal likelihood~\cite{minka2000dirichlet}. Richer priors did not change planning accuracy in our experiments (Section~\ref{sec:quality}).
+\subsection{Modeling crowd answers}
+Dawid--Skene estimates worker confusion matrices~\cite{dawid1979}; subsequent models distinguish item difficulty from worker expertise~\cite{whitehill2009}, share information through Bayesian priors and worker communities~\cite{kim2012bcc,venanzi2014cbcc,moreno2015bnp}, or regularise class-specific error estimates under sparse histories~\cite{chen2025robust}. Graph contrastive learning represents structure in observed annotations~\cite{graph2024contrast}, and explicit correlation models allow workers to make dependent errors~\cite{li2019correlation}. We use independent worker posteriors conditional on fitted population parameters. Theorem~\ref{prop:ppd} identifies exactly what this assumption buys the planner and why posterior means alone need not suffice for dependent workers.
 
 \subsection{Adaptive information acquisition}
 
-Adaptive submodularity~\cite{golovin2011adaptive} and the EC$^2$ and ECED objectives~\cite{golovin2010ec2,chen2015eced} give greedy guarantees for active diagnosis with noisy tests; nonmyopic value of information in graphical models was studied in~\cite{krause2005voi}. Expected decision accuracy, our objective, is not submodular (Proposition~\ref{prop:nonsub}), so these guarantees do not apply; using information gain as the label value instead lowers accuracy in our experiments, significantly on the development datasets (Section~\ref{sec:ablation}). POMDP planners such as POMCGS~\cite{pomcgs2025}, which folds a search tree into a policy graph, and VOPP~\cite{vopp2025}, which vectorises online planning, can optimise expected accuracy directly, but the joint state of all workers, tasks and pending reports forces short horizons and small candidate menus.
+Adaptive submodularity~\cite{golovin2011adaptive} and the EC$^2$ and ECED objectives~\cite{golovin2010ec2,chen2017eced} give greedy guarantees for active diagnosis with noisy tests; nonmyopic value of information in graphical models was studied in~\cite{krause2005voi}. Expected decision accuracy, our objective, is not submodular (Proposition~\ref{prop:nonsub}), so these guarantees do not apply; using information gain as the label value instead lowers accuracy in our experiments, significantly on the development datasets (Section~\ref{sec:ablation}). POMDP planners such as POMCGS~\cite{pomcgs2025}, which folds a search tree into a policy graph, and VOPP~\cite{vopp2025}, which vectorises online planning, can optimise expected accuracy directly, but the joint state of all workers, tasks and pending reports forces short horizons and small candidate menus.
 
 \subsection{Orienteering and submodular routing}
 
@@ -154,22 +137,22 @@ A policy decides at each event (the start, a worker finishing a visit, a report 
 
 \subsection{Objective}
 
-For the set $S_j$ of workers whose labels of $j$ arrive in time, the platform outputs the Bayes decision $\hat y_j=\arg\max_y P(y\mid A_{S_j})$. Its expected accuracy gain over the prior decision is
+At deadline $d_j$, let $H_j$ contain the timely reports available for task $j$, and let $q_j^{\rm end}$ be its posterior under the decision model. With known matrices, independent task priors and non-anticipating sampling, the Bayes decision chooses a class of largest posterior probability. The policy objective is
 \begin{equation}
-g_j(S_j)=\sum_{a}\max_y\pi(y)\prod_{w\in S_j}\Th_w(a_w\mid y)\;-\;\max_y\pi(y), \label{eq:gain}
+\max_{\rm policies}\ \E\!\left[\sum_j v_j\max_y q_j^{\rm end}(y)\right].
+\label{eq:obj}
 \end{equation}
-where the sum ranges over all answer vectors of $S_j$. The platform maximises the expected value-weighted accuracy
+The expectation is over answers, delays and policy randomness, subject to the resource constraints on every execution. We evaluate decisions against recorded gold labels by dividing $\sum_j v_j{\bf1}\{\hat y_j=y_j\}$ by $\sum_j v_j$.
+
+For a \emph{fixed} set $S$ of workers whose answers will be observed, the expected gain over deciding from the prior is
 \begin{equation}
-\begin{split}
-&\max_{\text{policies}}\;\E\Big[\sum_j v_j\,\mathbf 1\{\hat y_j=y_j\}\Big] \\
-&\quad=\sum_j v_j\max_y\pi(y)
- +\max_{\text{policies}}\E\Big[\sum_jv_j\,g_j(S_j)\Big],
-\end{split} \label{eq:obj}
+g_j(S)=\sum_{a}\max_y\pi(y)\prod_{w\in S}\Th_w(a_w\mid y)-\max_y\pi(y).
+\label{eq:gain}
 \end{equation}
-subject to the budget, capacity, eligibility, deadline, labels-per-task and one-outstanding-request constraints holding on every sample path. Value weights let the platform express that some tasks matter more; with $v_j\equiv1$ the objective is plain accuracy. We report $\sum_jv_j\mathbf 1\{\hat y_j=y_j\}/\sum_jv_j$, the value-weighted accuracy.
+Here $a$ ranges over possible answer vectors. This expression values candidate sets before their answers are known. A rolling policy can select its next worker in response to an answer, so its terminal accuracy in~\eqref{eq:obj} must be evaluated along its actual observation history.
 
 \begin{remark}[Hardness]
-With perfect workers, one label per task and a non-binding budget, every visited task contributes $v_j(1-\max_y\pi(y))$ and the problem reduces to the team orienteering problem with route-length limits, which is NP-hard~\cite{vansteenwegen2009ils}. We therefore seek a fast heuristic with instance-wise quality certificates rather than exact solutions.
+In the all-on-time routing subproblem, with perfect workers, one label per task and a non-binding budget, every visited task contributes $v_j(1-\max_y\pi(y))$ and the problem reduces to the team orienteering problem with route-length limits, which is NP-hard~\cite{vansteenwegen2009ils}. We therefore seek a fast heuristic with instance-wise quality certificates rather than exact solutions.
 \end{remark}
 
 % =====================================================================
@@ -189,42 +172,46 @@ There are instances with $g_j(\{w_1,w_2\})-g_j(\{w_1\})>g_j(\{w_2\})-g_j(\emptys
 
 One weak answer cannot overturn a strong prior, but two concordant answers can. Proposition~\ref{prop:nonsub} rules out the standard greedy guarantees for budgeted or routing-constrained submodular maximisation~\cite{khuller1999budgeted,zhang2016routing}, and the submodularity ratio~\cite{das2011submodular} can be zero. We therefore do not claim an a~priori approximation ratio and instead certify solutions instance by instance (Section~\ref{sec:cert}).
 
-\begin{proposition}[Dispatch-only policies can be arbitrarily bad]\label{prop:dispatch}
-Call a policy \emph{dispatch-only} if at every decision time it assigns each idle worker at most one task and never leaves an idle worker unassigned while a feasible positive-gain pair and budget remain. For every $n\ge2$ and $\varepsilon\in(0,\tfrac12)$ there is an instance on which every dispatch-only policy obtains at most a fraction $1/n+2\varepsilon$ of the value of the best route plan, and \QRP{} obtains the optimum.
-\end{proposition}
+\begin{theorem}[Cost of non-idling dispatch]\label{prop:dispatch}
+Call a dispatch policy \emph{non-idling} if it assigns at most one next stop to each idle worker and continues until no affordable, feasible, positive-gain pair remains. For any $n\ge2$ and $0<\varepsilon<1/2$, there is an instance on which its expected gain over the prior is at most $1/n+2\varepsilon$ times the gain of the best feasible route plan.
+\end{theorem}
 
-The construction places $n$ binary tasks with uniform prior at one location, with one perfect worker and $n-1$ workers of accuracy $\tfrac12+\varepsilon$ and budget $n$. A dispatch-only policy must use the weak workers at time $0$; a route plan lets the perfect worker label every task. Quality-aware greedy dispatch and one-to-one matching per time instance are dispatch-only in this sense; so is \QRP{} restricted to one leg per worker, which Section~\ref{sec:ablation} evaluates. The proposition formalises the intuition of Fig.~\ref{fig:routes}: a reliable worker's future visits are a resource that a policy must be able to reserve.
+\emph{Construction.} Give $n$ co-located tasks a uniform binary prior, one allowable label each and a total budget of $n$ visits. One worker is perfect; the other $n-1$ workers have symmetric accuracy $1/2+\varepsilon$. All pairs are eligible. Non-idling dispatch spends the entire budget at the first event. Its gain is at most $1/2+(n-1)\varepsilon$. A route can assign every site to the perfect worker, approaching gain $n/2$ as the common deadline grows. The supplement gives the finite-deadline argument. A next-stop policy allowed to wait deliberately can also reserve a worker; the separation concerns the non-idling requirement. The next-stop ablation in Section~\ref{sec:ablation} measures the empirical cost of removing route lookahead.
 
 \textbf{Uncertain worker quality.} In practice $\Th_w$ is estimated from a history $\mathcal D$ of gold-labelled tasks. Let $\bar\Th_w=\E[\Th_w\mid\mathcal D]$ denote the posterior mean.
 
-\begin{proposition}[Posterior-predictive sufficiency]\label{prop:ppd}
-Suppose the posteriors of different workers' matrices given $\mathcal D$ are independent, each worker labels task $j$ at most once, and the decision for $j$ uses $\mathcal D$ and $A_{S_j}$. Then the Bayes-optimal expected accuracy for task $j$ equals $g_j(S_j)+\max_y\pi(y)$ evaluated with $\bar\Th$ in~\eqref{eq:gain}.
-\end{proposition}
+\begin{theorem}[Posterior-predictive sufficiency for fixed sets]\label{prop:ppd}
+Fix $S_j$ before observing its answers. Suppose the posteriors of different workers' matrices given $\mathcal D$ are independent, each worker labels task $j$ at most once, and the decision for $j$ uses $\mathcal D$ and $A_{S_j}$. Then the Bayes-optimal expected accuracy for task $j$ equals $g_j(S_j)+\max_y\pi(y)$ evaluated with $\bar\Th$ in~\eqref{eq:gain}.
+\end{theorem}
 
-Thus a planner that maximises~\eqref{eq:gain} with the posterior-mean matrices optimises exactly the Bayes expected accuracy under parameter uncertainty (for per-task decisions). Any other point estimate, such as the maximum-likelihood estimate or an optimistic upper quantile, optimises a different objective. Estimating worker quality for this planner reduces to choosing the prior.
+Each worker contributes one likelihood factor. Posterior independence lets the predictive joint probability factor into the product of the means of those factors. Maximising that joint probability over classes for each possible answer vector gives~\eqref{eq:gain}. Repeated observations from one uncertain worker would introduce a second moment; correlated workers would introduce a cross moment~\cite{li2019correlation}. Section~\ref{sec:quality} tests the choice of estimator with the planner held fixed.
 
 \begin{proposition}[Estimation error enters linearly]\label{prop:lip}
 For any two families of matrices $\Th,\Th'$ and any label set $S$,
 \[
 \begin{aligned}
 |g_j(S;\Th)-g_j(S;\Th')| &\le \sum_{w\in S}\delta_w,\\
-\delta_w &=\sum_y\pi(y)\,\|\Th_w(\cdot\mid y)-\Th'_w(\cdot\mid y)\|_1 .
+\delta_w &=\sum_y\pi(y)\, \mathrm{TV}(\Th_{wy},\Th'_{wy}).
 \end{aligned}
 \]
-Consequently, if a plan $\hat S$ is an $\alpha$-approximate maximiser of $F(S)=\sum_jv_jg_j(S_j)$ under $\Th'$, then under $\Th$ it satisfies
+Here $\Th_{wy}=\Th_w(\cdot\mid y)$ and $\mathrm{TV}(p,q)=\tfrac12\|p-q\|_1$. If a plan $\hat S$ is an $\alpha$-approximate maximiser of $F(S)=\sum_jv_jg_j(S_j)$ under $\Th'$, then under $\Th$ it satisfies
 $F(\hat S)\ge\alpha\max_S F(S)-(1+\alpha)\max_S\sum_j v_j\sum_{w\in S_j}\delta_w$.
 \end{proposition}
 
-The loss from imperfect quality estimates is therefore controlled by the estimation error of the workers a plan actually uses, weighted by the values of their tasks; errors for workers who are never sent do not matter.
+The proof compares estimation errors on the chosen plan and the optimal comparator. Errors on high-value tasks carry more weight.
 
 \begin{remark}[Selection]\label{rem:selection}
-If the prior is correct, the posterior mean of a worker remains unbiased after the worker is selected by any rule that depends on $\mathcal D$~\cite{dawid1994selection}. Selecting the workers with the largest \emph{point} estimates instead biases the selected estimates upwards (the optimizer's curse~\cite{smith2006curse}). Section~\ref{sec:quality} measures both effects.
+If the prior is correct, the posterior mean of a worker remains unbiased after the worker is selected by any rule that depends on $\mathcal D$~\cite{dawid1994selection}. Selecting the largest noisy maximum-likelihood estimates can inflate the reported accuracy of the selected workers (the optimizer's curse~\cite{smith2006curse}). Section~\ref{sec:quality} measures both effects.
 \end{remark}
 
 % =====================================================================
 \section{The QRP Planner}\label{sec:method}
 
-\QRP{} has three components: an empirical-Bayes worker model, a label value that accounts for labels still in transit, and a rolling route planner.
+Figure~\ref{fig:framework} follows a report from estimation to execution. Worker quality is fitted once on training labels. Task beliefs, worker availability and the remaining budget change within an episode.
+\begin{figure*}[!t]
+\centering\includegraphics[width=\textwidth]{fig_framework.pdf}
+\caption{The QRP planning cycle. Historical counts determine worker-specific answer distributions. At an event, the planner uses the current task beliefs and pending reports to score feasible route extensions. Only departures due now consume budget. A returned report can change a later stop even when the worker who sent it is already elsewhere.}\label{fig:framework}
+\end{figure*}
 
 \subsection{Worker model}
 
@@ -238,7 +225,7 @@ A worker with no history is represented by the crowd matrix $P$; a worker with a
 \ell(c)=\sum_w\sum_y\Big[\log\Gamma(c)-\log\Gamma\big(c+N_w(y)\big)\\
 +\sum_a\big(\log\Gamma(c\,P(a\mid y)+n_w(a,y))-\log\Gamma(c\,P(a\mid y))\big)\Big], \label{eq:ml}
 \end{multline}
-where $N_w(y)=\sum_an_w(a,y)$, by one-dimensional bounded search over $\log c$. If $\ell$ keeps increasing as $c\to\infty$, the data show no heterogeneity between workers and every worker is set to $P$. The fit uses all workers with training labels (between \NumWorkersFitMin{} and \NumWorkersFitMax{} per dataset). The selected strengths range from \CMin{} to \CMax{} across datasets; one dataset (UC) takes the limit. Equation~\eqref{eq:post} with a fixed $c=8$ was our earlier estimator; fitting $c$ changes accuracy by only \DeltaPrevFixed{} points (95\% CI \CIPrevFixed{}) but removes the last hand-set constant. By Proposition~\ref{prop:ppd}, using the posterior mean~\eqref{eq:post} in the label value is exactly what the objective requires.
+where $N_w(y)=\sum_an_w(a,y)$, by one-dimensional bounded search over $\log c$. If $\ell$ keeps increasing as $c\to\infty$, the marginal likelihood favours complete pooling and every worker is set to $P$. The fit uses all workers with training labels (between \NumWorkersFitMin{} and \NumWorkersFitMax{} per dataset). The selected strengths range from \CMin{} to \CMax{} across datasets; one dataset (UC) takes the limit. Equation~\eqref{eq:post} with a fixed $c=8$ was our earlier estimator; fitting $c$ changes accuracy by only \DeltaPrevFixed{} points (95\% CI \CIPrevFixed{}) but removes the last hand-set constant. By Theorem~\ref{prop:ppd}, using the posterior mean~\eqref{eq:post} in the label value is exactly what the objective requires.
 
 \subsection{Label value with labels in transit}
 
@@ -298,7 +285,7 @@ Algorithm~\ref{alg:roll} executes the plan. At every event (start, a worker fini
 
 \subsection{Complexity and parameters}
 
-One construction performs at most $L$ insertions, where $L$ is bounded by the budget and by the total capacity $C|W|$. Each insertion scans the $|W|\cdot N$ worker--task pairs and recomputes the values of one task, so a construction costs $O(L\,|W|\,N)$ operations plus the value computations. A value~\eqref{eq:delta} needs $O(K^{|R_j|+1}|W|)$ operations with $|R_j|<m$; values are cached by task posterior and pending set, so most are reused between events. The number of events grows linearly with the number of visits, so a whole episode costs $O(L^2|W|N)$ in the worst case. Section~\ref{sec:scale} measures the actual growth. \QRP{} has no tuning parameters: the score is a ratio, the prior strength is fitted by marginal likelihood, and the delay law and costs are part of the problem.
+One construction performs at most $L$ insertions, where $L$ is bounded by the budget and by the total capacity $C|W|$. Each insertion scans the $|W|\cdot N$ worker--task pairs and recomputes the values of one task, so a construction costs $O(L\,|W|\,N)$ operations plus the value computations. A value~\eqref{eq:delta} needs $O(K^{|R_j|+1}|W|)$ operations with $|R_j|<m$; values are cached by task posterior and pending set, so most are reused between events. The number of events grows linearly with the number of visits, giving $O(L^2|W|N)$ pair inspections over an episode with at most $L$ executed visits. This count excludes answer enumeration, whose cost grows exponentially with the pending-set size. Section~\ref{sec:scale} measures the actual growth. \QRP{} has no tuning parameters: the score is a ratio, the prior strength is fitted by marginal likelihood, and the delay law and costs are part of the problem.
 
 % =====================================================================
 \section{Instance-wise Optimality Certificates}\label{sec:cert}
@@ -311,15 +298,15 @@ Because the objective is not submodular, we bound the quality of \QRP{}'s plans 
 \end{align*}
 together with $u_{wi}+u_{wj}\le1$ whenever neither visiting order of $i$ and $j$ meets both deadlines. Pairs $(w,j)$ that cannot reach $j$ before $d_j$ even directly are excluded.
 
-\begin{theorem}\label{thm:lp}
-The LP optimum is an upper bound on the value of every feasible plan, for any confusion matrices (no submodularity is used).
+\begin{theorem}[Open-loop upper bound]\label{thm:lp}
+Fix the worker matrices and an initial route plan whose visits are chosen before any answers arrive. Its all-on-time gain $\sum_j v_j g_j(S_j)$ is at most the LP optimum. If report delays are independent of answers, its expected gain after late reports are discarded is also at most this bound.
 \end{theorem}
 
-The bound ignores timeliness and the one-outstanding-request rule, both of which can only reduce the value of a plan. Because the objective coefficients are exact set values, the relaxation is tight in the value of label sets and loose only in routing. Strengthening it with deadline-nested capacity constraints (for every worker and deadline $D$, the visits to tasks due by $D$ must fit before $D$) did not change any bound on our instances: the budget, not time, is binding. The LPs have between \CertColsMin{} and \CertColsMax{} variables on our instances; we solve them with the HiGHS solver in SciPy in at most \CertLPMax{} seconds (median \CertLPMedian{} s). The certificate is a diagnostic, not part of the planner.
+Embed a feasible plan by setting its chosen set variable to one for each visited task and setting $t_w$ to the corresponding route length. The capacity, travel and budget inequalities then hold by construction. Independent delays can remove labels from a fixed set; monotonicity bounds the expected gain of each remaining subset. The LP drops route ordering and release constraints. It supplies a benchmark for a fixed initial plan, while realized outcomes from the rolling policy enter the evaluation separately. Adding deadline-specific capacity constraints left all measured bounds unchanged. The LPs contain \CertColsMin{} to \CertColsMax{} set variables and take a median of \CertLPMedian{} seconds to solve with HiGHS (maximum \CertLPMax{} seconds).
 
-% =====================================================================
 \section{Experiments}\label{sec:exp}
 
+We ask three questions. Does coupling reliability to route planning improve final decisions? Which components account for any gain, and on which tasks do decisions change? How do resource limits and the initial LP bound delimit the result?
 \subsection{Datasets and environments}
 
 \textbf{Data.} We use 17 public crowdsourced label sets with gold labels for testing and four further sets for development (Table~\ref{tab:data}). They cover binary relevance and sentiment judgements, multi-class image and text categorisation, and emotion ratings, with 2 to 8 classes and between 10 and 917 workers. One test set (Trec) contributes two disjoint task pools, giving \NumDatasets{} test pools, which we call datasets below. Labels and gold classes are real; locations, task values, travel, deadlines and report delays are simulated, because no public dataset contains both worker locations and gold-labelled answers. Each dataset is split once into 40\% training tasks, stratified by class and used only to fit the class prior and the worker model, and held-out tasks. An environment draws 40 held-out tasks (all tasks of the block if fewer) and the 48 workers with the most training labels (all workers if a dataset has fewer). A worker is eligible for a task only if the dataset contains that worker's answer for it, so every simulated report is a recorded answer and no answer is ever imputed.
@@ -346,7 +333,7 @@ None of the literature baselines has any option chosen by us; adaptations forced
 
 \subsection{Protocol, metrics and implementation}
 
-Held-out tasks of each test dataset are divided into three disjoint blocks; each block is run in the three scenarios with two seeds, giving 18 environments per dataset and \NumEnv{} in total. Design choices of \QRP{} were made on the development datasets and on blocks 1 and 2 of the test datasets; block 3 (108 environments) was used for no decision and every conclusion below holds on it alone. The test datasets were also seen while developing earlier versions of this line of work. We report the macro-average over datasets of the value-weighted accuracy of the final Bayes decisions over all tasks of the environment, including unlabelled ones; every method's labels are aggregated with its own worker model. Differences are paired on identical environments, and 95\% intervals come from a bootstrap over tasks within each dataset (4000 draws). Experiments that vary the budget or problem parameters use the development datasets (144 environments per level).
+Held-out tasks of each test dataset are divided into three disjoint blocks; each block is run in the three scenarios with two seeds, giving 18 environments per dataset and \NumEnv{} in total. Design choices of \QRP{} were made on the development datasets and on blocks 1 and 2 of the test datasets; block 3 (108 environments) was reserved for evaluation. We report its main comparisons separately. The test datasets were also seen while developing earlier versions of this line of work. We report the macro-average over datasets of the value-weighted accuracy of the final Bayes decisions over all tasks of the environment, including unlabelled ones; every method's labels are aggregated with its own worker model. Differences are paired on identical environments, and 95\% intervals come from a bootstrap over tasks within each dataset (4000 draws). Experiments that vary the budget or problem parameters use the development datasets (144 environments per level).
 
 The simulator, \QRP{} and the literature baselines are implemented in Python 3.10 with NumPy and SciPy; POMCGS runs in Julia and VOPP in Python 3.11 through their original code. Each environment runs on one core of an Intel Core i9-12900K with 64 GB of memory; environments run in parallel. Reported times are wall-clock seconds per environment.
 
@@ -359,10 +346,10 @@ The simulator, \QRP{} and the literature baselines are implemented in Python 3.1
 \input{generated/tab_main.tex}
 \end{table*}
 
-\begin{figure}[t]
-\centering\includegraphics[width=\columnwidth]{fig_main.pdf}
-\caption{\QRP{} minus each method on \NumEnv{} test environments (95\% intervals).}\label{fig:main}
-\end{figure}
+\begin{figure*}[t]
+\centering\includegraphics[width=.95\textwidth]{fig_main.pdf}
+\caption{Accuracy and computation on \NumEnv{} paired test environments. Panel A shows QRP minus each comparator with task-bootstrap 95\% intervals. Panel B shows mean seconds per environment, including the QRP reference. The ILS control uses the same label values as QRP.}\label{fig:main}
+\end{figure*}
 
 Table~\ref{tab:main} and Fig.~\ref{fig:main} show that \QRP{} is more accurate than every baseline. It beats the POMDP planners by \DeltaPOMCGS{} (POMCGS, \CIPOMCGS{}) and \DeltaVOPP{} points (VOPP, \CIVOPP{}) while taking \QRPsec{} s per environment against \SecPOMCGS{} s and \SecVOPP{} s. Against the spatial-crowdsourcing and orienteering methods the margins are \DeltaTOPTW{} to \DeltaRDBSC{} points, positive on at least \MinPosLit{} of the \NumDatasets{} datasets. On block 3 alone the differences are \BlkPOMCGS{} \BlkCIPOMCGS{} against POMCGS, \BlkVOPP{} \BlkCIVOPP{} against VOPP and between \BlkTOPTW{} and \BlkRDBSC{} against the literature methods. The control that uses \QRP{}'s label values inside iterated local search is only \DeltaILSgain{} \CIILSgain{} points behind, which locates the gain in the label value and the route planning rather than in the optimiser.
 
@@ -409,6 +396,15 @@ Table~\ref{tab:ablation} removes one ingredient at a time. Planning with quality
 \input{generated/tab_ablation.tex}
 \end{table*}
 
+\subsection{Which decisions change?}
+A net accuracy gain can arise from a few improvements or from many decisions moving in both directions. We pair each task in the saved test runs of an ablation with the same task under \QRP{}. Within each environment we sum the normalised task weights for two disjoint events: only \QRP{} is correct, or only the ablation is correct. The difference equals that environment's weighted-accuracy gain exactly. Figure~\ref{fig:decisions} averages these shares over the balanced environments. The held-out panel repeats the calculation on block~3, a subset of the first panel.
+\begin{figure*}[t]
+\centering\includegraphics[width=.95\textwidth]{fig_decision_changes.pdf}
+\caption{Task value on which the two planners disagree in correctness. Each row compares full QRP with one ablation on identical tasks. Leftward bars are losses and rightward bars are corrections; tasks with the same correctness status contribute to neither bar. Bar lengths are descriptive means.}\label{fig:decisions}
+\end{figure*}
+
+Relative to quality-blind routing, \QRP{} corrects decisions worth 7.02\% of task value and loses 3.49\%, leaving a 3.53-point gain. Relative to next-stop dispatch, corrections account for 4.24\% and losses for 2.92\%. Replanning changes less task value in either direction. On block~3, the gain over next-stop dispatch remains 1.36 points. Thus route lookahead changes which task decisions are correct even when both policies use the same worker model and posterior update.
+
 \subsection{Budget}
 
 Fig.~\ref{fig:budget} and Table~\ref{tab:budget} scale the budget on the development datasets (144 environments per level). Route planning matters most when the budget is scarce: removing it costs \BudNoRouteLow{} points at $0.75\times$ but only \BudNoRouteHigh{} at $2\times$. Re-planning shows the opposite pattern ($\BudNoRollLow$ at $0.5\times$, $\BudNoRollHigh$ at $1.5\times$), because with more budget there are second labels whose choice can react to first answers. Half-widths of the 95\% intervals are at most \BudHalfHW{} point. The literature methods gain more from additional budget than \QRP{} does, but none reaches it at any level.
@@ -435,7 +431,7 @@ Fig.~\ref{fig:budget} and Table~\ref{tab:budget} scale the budget on the develop
 
 \subsection{Scalability}\label{sec:scale}
 
-Fig.~\ref{fig:scale} grows the instances on three large datasets (Trec, SP and Senti; standard scenario; \ScaleEnv{} environments per size; the supplementary table on scalability). The region, horizon and per-task budget are unchanged, so more tasks means denser tasks and a larger total budget. \QRP{}'s time per environment grows roughly as $N^{\ScaleSlopeN}$ in the number of tasks and $W^{\ScaleSlopeW}$ in the number of workers, reaching \ScaleBigSec{} s at 640 tasks (at most \ScaleBigMax{} s) and \ScaleWSec{} s with 192 workers. At these sizes it is slower than the literature heuristics, but POMCGS already needs \SecPOMCGS{} s at 40 tasks. The accuracy advantage depends on the ratio of workers to tasks. With 160 tasks it persists as workers are added. With 48 workers and 640 tasks, the workers can make at most 288 visits, the choice of who labels what largely disappears, and \QRP{} ties the best literature method (smallest difference \ScaleMinDiffLit{} points). With six environments per size these results are descriptive.
+Fig.~\ref{fig:scale} grows the instances on three large datasets (Trec, SP and Senti; standard scenario; \ScaleEnv{} environments per size; the supplementary table on scalability). The region, horizon and per-task budget are unchanged, so more tasks means denser tasks and a larger total budget. \QRP{}'s time per environment grows roughly as $N^{\ScaleSlopeN}$ in the number of tasks and $W^{\ScaleSlopeW}$ in the number of workers, reaching \ScaleBigSec{} s at 640 tasks (at most \ScaleBigMax{} s) and \ScaleWSec{} s with 192 workers. At these sizes it is slower than the literature heuristics, but POMCGS already needs \SecPOMCGS{} s at 40 tasks. The accuracy advantage depends on the ratio of workers to tasks. With 160 tasks it persists as workers are added. With 48 workers and 640 tasks, the workers can make at most 288 visits, and \QRP{} ties the best literature method (smallest difference \ScaleMinDiffLit{} points). With six environments per size these results are descriptive.
 
 \begin{figure*}[t]
 \centering\includegraphics[width=\textwidth]{fig_scale.pdf}
@@ -444,7 +440,7 @@ Fig.~\ref{fig:scale} grows the instances on three large datasets (Trec, SP and S
 
 \subsection{Worker-quality estimation}\label{sec:quality}
 
-Better quality estimates would help \QRP{} little in our setting. For the planner with the fixed-prior estimator, re-fitting the worker model with all gold labels except those of the current environment (about 2.5 times more data) changes accuracy from \HQTstEst{} to \HQTstMore{} on test blocks 1--2 and from \HQDevEst{} to \HQDevMore{} on development. Only knowing each worker's performance on the environment's own tasks, which no estimator can, raises it to \HQTstOracle{}. Hierarchical mixture priors and in-environment updating from received labels did not change accuracy measurably, even when every worker keeps only five training labels (the supplementary table on alternative quality estimators). The form of the estimate does matter, as Proposition~\ref{prop:ppd} predicts (Table~\ref{tab:ablation}). Table~\ref{tab:selection} shows the winner's curse of Remark~\ref{rem:selection}: posterior means are not biased by selection, plug-in MLE estimates of the selected workers are inflated, and the effect grows when histories are short.
+Better quality estimates would help \QRP{} little in our setting. For the planner with the fixed-prior estimator, re-fitting the worker model with all gold labels except those of the current environment (about 2.5 times more data) changes accuracy from \HQTstEst{} to \HQTstMore{} on test blocks 1--2 and from \HQDevEst{} to \HQDevMore{} on development. Only knowing each worker's performance on the environment's own tasks, which no estimator can, raises it to \HQTstOracle{}. Hierarchical mixture priors and in-environment updating from received labels did not change accuracy measurably, even when every worker keeps only five training labels (the supplementary table on alternative quality estimators). The form of the estimate does matter, as Theorem~\ref{prop:ppd} predicts (Table~\ref{tab:ablation}). Table~\ref{tab:selection} shows the winner's curse of Remark~\ref{rem:selection}: the fitted posterior means slightly underestimate held-out accuracy for selected workers, whereas maximum-likelihood estimates overstate it. The difference between selected-worker and pool errors grows with shorter histories.
 
 \begin{table}[t]
 \caption{Estimated minus held-out accuracy of the workers the planner selects (``selected'') and of all workers (``pool''), test blocks 1--2.}\label{tab:selection}
@@ -454,10 +450,16 @@ Better quality estimates would help \QRP{} little in our setting. For the planne
 
 \subsection{Optimality certificates}
 
-Table~\ref{tab:cert} compares the plan at time 0 with the LP bound of Theorem~\ref{thm:lp} on \CertN{} development instances (\CertDatasets). \QRP{} attains \CertStd\%, \CertTight\% and \CertDelay\% of the bound in the three scenarios. The best of 64 randomised greedy constructions improves the plan value by \CertGraspGainMean\% on average (at most \CertGraspGainMax\%), so most of the remaining gap is likely looseness of the bound rather than suboptimality of the plan. Running such multi-start search inside the rolling planner raised accuracy by about 0.3 points (not significant) at 60 times the computation, so we do not use it.
+For \CertN{} development instances (\CertDatasets), we evaluate the sets on the initial routes as if every planned answer arrives on time. Table~\ref{tab:cert} divides that score by the configuration LP optimum. The mean ratio is \CertStd\% under standard conditions, \CertTight\% with tight mobility and \CertDelay\% with delayed feedback. These ratios quantify a planning surrogate; the realized-accuracy comparisons above include late and missing reports.
+
+Figure~\ref{fig:profiles} shows each instance separately. On the weakest tight-mobility instance the greedy plan reaches 77.3\% of the bound. Taking the better of that plan and 64 randomised restarts improves the initial score by \CertGraspGainMean\% on average. The distance from either construction to the LP cannot determine how much is due to search and how much to the relaxation.
+\begin{figure*}[t]
+\centering\includegraphics[width=.95\textwidth]{fig_certificate_profiles.pdf}
+\caption{Initial plan scores relative to the same instance's LP upper bound (dashed line). Instances are sorted separately in each scenario by the QRP ratio. A vertical segment joins the deterministic plan and the best score after randomised search on the same instance.}\label{fig:profiles}
+\end{figure*}
 
 \begin{table}[t]
-\caption{Model-expected plan value at time 0 relative to the LP upper bound.}\label{tab:cert}
+\caption{All-on-time gain of the initial plan divided by the LP upper bound.}\label{tab:cert}
 \centering\footnotesize\setlength{\tabcolsep}{2.8pt}
 \input{generated/tab_cert.tex}
 \end{table}
@@ -465,24 +467,22 @@ Table~\ref{tab:cert} compares the plan at time 0 with the LP bound of Theorem~\r
 % =====================================================================
 \section{Discussion and Limitations}\label{sec:discussion}
 
-\textbf{Implications for practice.} The experiments suggest three rules for platforms that collect labels on site. First, value a label by its effect on the final decision rather than by worker reliability alone; this lets the planner skip tasks whose prior is already decisive and spend the budget elsewhere. Second, plan complete routes and reserve the later visits of reliable workers; dispatching every idle worker wastes the budget on weak answers. Third, estimate worker quality by posterior means with a prior fitted to the worker population; point estimates select the luckiest workers rather than the best.
+\textbf{Interpretation.} The largest ablation loss comes from hiding worker identity when valuing a visit, even though the aggregator still knows who answered. Reserving later stops adds a second gain with the same quality model. For a platform deciding where to spend its next unit of travel budget, the relevant quantity is how often a timely answer can change its current decision.
 
 \textbf{Simulated spatial layer.} Labels are real, but locations, values, travel, deadlines and delays are simulated, and eligibility is inherited from which workers labelled which items. Results on real trajectories may differ.
 
-\textbf{Strength of the evidence.} The POMDP baselines run through an adapter with a short horizon and a small action menu; they are not representative of these solvers' best possible use. Except for GeoCrowd and RDB-SC, which follow published code, the literature baselines are our implementations from the papers, and their original problems do not have a shared budget or delayed reports. Test datasets were seen while developing earlier designs; the untouched block 3 confirms every comparison but is not a fresh domain.
+\textbf{Strength of the evidence.} The POMDP baselines run through an adapter with a short horizon and a small action menu; they are not representative of these solvers' best possible use. Except for GeoCrowd and RDB-SC, which follow published code, the literature baselines are our implementations from the papers, and their original problems do not have a shared budget or delayed reports. Test datasets were seen while developing earlier designs; block 3 holds out tasks within those same domains.
 
 \textbf{Where \QRP{} does not help.} On datasets where all available labels hardly beat the prior, \QRP{} ties the baselines. Against POMCGS the mean difference is negative on \NumNegPOMCGS{} datasets: \NegPOMCGS{}. Only Face has large headroom, and its interval includes zero.
 
 \textbf{Scalability.} \QRP{} re-plans from scratch at every event, and its running time grows roughly quadratically in the number of tasks; beyond a few hundred tasks an incremental re-planner would be needed. When tasks far outnumber the visits workers can make, its advantage disappears (Section~\ref{sec:scale}).
 
-\textbf{Remaining headroom.} Multi-start search, optimal knowledge of future task arrivals, more training data and in-environment quality learning each moved accuracy by at most about 0.4 points in additional experiments, which suggests that \QRP{} is close to what this information structure allows.
+\textbf{Model scope.} QRP conditions on a fitted population prior and keeps worker matrices fixed within an episode. Shared worker errors, changes in expertise, and systematic shifts between training tasks and field assignments can change predictive gains. An initial-plan certificate also leaves open how close an adaptive policy is to optimal.
 
-% =====================================================================
 \section{Conclusion}
+In spatial labeling, choosing a worker also allocates that worker's future visits. QRP links the expected value of a report to the route needed to obtain it and revises tentative stops when evidence arrives. Across the test environments, quality-aware routing and multi-stop reservation account for larger gains than replanning alone. The finite-budget separation explains why reservation can matter, and the per-instance analysis shows where the margin narrows. Testing the same decision rule on measured trajectories and reporting delays would directly address the main limitation of the evaluation.
 
-Valuing every candidate label by its effect on the Bayes decision, and planning complete routes under a shared budget, are each necessary for spatial label acquisition; together they make a simple, parameter-free planner that is more accurate than POMDP planners and spatial-crowdsourcing methods and certifiably close to optimal on the instances we could solve. The analysis also identifies what a quality estimator must provide to such a planner: posterior means under a prior fitted to the worker population. Natural next steps are incremental re-planning for large instances, tasks that arrive over time, and settings in which worker quality must be learned without gold labels.
-
-\IEEEtriggeratref{25}
+\IEEEtriggeratref{32}
 \bibliographystyle{IEEEtran}
 \bibliography{references}
 
